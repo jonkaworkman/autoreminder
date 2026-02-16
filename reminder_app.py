@@ -38,11 +38,13 @@ class ReminderApp:
         "1 hour": 60,
     }
 
-    RELATIVE_UNITS = {
-        "Seconds": "seconds",
-        "Minutes": "minutes",
-        "Hours": "hours",
-    }
+    QUICK_MINUTES = [
+        (1, "1", "+1 min"),
+        (5, "2", "+5 min"),
+        (15, "3", "+15 min"),
+        (30, "4", "+30 min"),
+        (60, "5", "+1 hour"),
+    ]
 
     def __init__(self, root):
         self.root = root
@@ -57,10 +59,11 @@ class ReminderApp:
         if os.path.exists(icon_path):
             self.root.iconbitmap(icon_path)
 
+        self.offset_minutes = 0
         self._build_ui()
+        self._setup_keyboard()
         self._center_window()
         self.title_entry.focus_set()
-        self.root.bind("<Return>", lambda e: self._on_create())
 
     def _center_window(self):
         self.root.update_idletasks()
@@ -69,6 +72,26 @@ class ReminderApp:
         x = (self.root.winfo_screenwidth() - w) // 2
         y = (self.root.winfo_screenheight() - h) // 2
         self.root.geometry(f"+{x}+{y}")
+
+    def _setup_keyboard(self):
+        self.root.bind("<Return>", lambda e: self._on_create())
+        self.root.bind("<Control-v>", lambda e: self._paste_clipboard())
+        self.root.bind("<Alt-r>", lambda e: self.mode_var.set("quick") or self._toggle_mode())
+        self.root.bind("<Alt-s>", lambda e: self.mode_var.set("absolute") or self._toggle_mode())
+        self.root.bind("<Alt-c>", lambda e: self._reset_offset())
+
+        for minutes, key, _label in self.QUICK_MINUTES:
+            self.root.bind(f"<Alt-Key-{key}>", lambda e, m=minutes: self._add_minutes(m))
+
+        self.title_entry.bind("<Tab>", self._tab_to_time_field)
+        self.btn.bind("<Tab>", lambda e: self.title_entry.focus_set())
+
+    def _tab_to_time_field(self, event):
+        if self.mode_var.get() == "absolute":
+            self.date_entry.focus_set()
+        else:
+            self.alert_combo.focus_set()
+        return "break"
 
     def _build_ui(self):
         outer = ttk.Frame(self.root, padding=12)
@@ -81,8 +104,12 @@ class ReminderApp:
 
         ttk.Label(title_frame, text="Title:").grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.title_var = tk.StringVar()
-        self.title_entry = ttk.Entry(title_frame, textvariable=self.title_var, width=32)
+        self.title_entry = ttk.Entry(title_frame, textvariable=self.title_var, width=28)
         self.title_entry.grid(row=0, column=1, sticky="ew")
+
+        ttk.Button(
+            title_frame, text="Paste", width=6, command=self._paste_clipboard
+        ).grid(row=0, column=2, padx=(6, 0))
 
         # --- When section ---
         when_frame = ttk.LabelFrame(outer, text="When", padding=10)
@@ -92,47 +119,55 @@ class ReminderApp:
         # Mode radio buttons
         mode_row = ttk.Frame(when_frame)
         mode_row.grid(row=0, column=0, sticky="w", pady=(0, 8))
-        self.mode_var = tk.StringVar(value="relative")
+        self.mode_var = tk.StringVar(value="quick")
         ttk.Radiobutton(
-            mode_row, text="In...", variable=self.mode_var,
-            value="relative", command=self._toggle_mode,
+            mode_row, text="Quick  (Alt+R)", variable=self.mode_var,
+            value="quick", command=self._toggle_mode,
         ).pack(side="left")
         ttk.Radiobutton(
-            mode_row, text="At specific time", variable=self.mode_var,
+            mode_row, text="At time  (Alt+S)", variable=self.mode_var,
             value="absolute", command=self._toggle_mode,
         ).pack(side="left", padx=(16, 0))
 
-        # Container for both modes (same row to prevent jumping)
+        # Container for both modes
         self.time_container = ttk.Frame(when_frame)
         self.time_container.grid(row=1, column=0, sticky="ew")
 
-        # Relative
-        self.relative_frame = ttk.Frame(self.time_container)
-        self.amount_var = tk.StringVar(value="30")
-        ttk.Entry(
-            self.relative_frame, textvariable=self.amount_var, width=6
-        ).pack(side="left", padx=(0, 6))
-        self.unit_var = tk.StringVar(value="Minutes")
-        ttk.Combobox(
-            self.relative_frame,
-            textvariable=self.unit_var,
-            values=list(self.RELATIVE_UNITS.keys()),
-            state="readonly",
-            width=10,
-        ).pack(side="left")
-        ttk.Label(self.relative_frame, text="from now").pack(side="left", padx=(6, 0))
+        # Quick mode: offset display + add-minute buttons
+        self.quick_frame = ttk.Frame(self.time_container)
 
-        # Absolute
+        self.offset_var = tk.StringVar(value="0 min from now")
+        ttk.Label(self.quick_frame, textvariable=self.offset_var, font=("", 10, "bold")).pack(
+            anchor="w", pady=(0, 6)
+        )
+
+        btn_row = ttk.Frame(self.quick_frame)
+        btn_row.pack(fill="x")
+        for minutes, key, label in self.QUICK_MINUTES:
+            ttk.Button(
+                btn_row, text=f"{label}  (Alt+{key})",
+                command=lambda m=minutes: self._add_minutes(m),
+            ).pack(side="left", padx=(0, 4))
+
+        reset_row = ttk.Frame(self.quick_frame)
+        reset_row.pack(fill="x", pady=(6, 0))
+        ttk.Button(
+            reset_row, text="Reset  (Alt+C)", command=self._reset_offset,
+        ).pack(side="left")
+
+        # Absolute mode
         self.absolute_frame = ttk.Frame(self.time_container)
         self.date_var = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
-        ttk.Entry(
+        self.date_entry = ttk.Entry(
             self.absolute_frame, textvariable=self.date_var, width=12
-        ).pack(side="left", padx=(0, 4))
+        )
+        self.date_entry.pack(side="left", padx=(0, 4))
         ttk.Label(self.absolute_frame, text="at").pack(side="left", padx=(4, 4))
         self.time_var = tk.StringVar(value=datetime.now().strftime("%H:%M"))
-        ttk.Entry(
+        self.time_entry = ttk.Entry(
             self.absolute_frame, textvariable=self.time_var, width=6
-        ).pack(side="left")
+        )
+        self.time_entry.pack(side="left")
 
         self._toggle_mode()
 
@@ -141,38 +176,72 @@ class ReminderApp:
         alert_frame.grid(row=2, column=0, sticky="ew", pady=(0, 12))
 
         self.alert_var = tk.StringVar(value="15 minutes")
-        ttk.Combobox(
+        self.alert_combo = ttk.Combobox(
             alert_frame,
             textvariable=self.alert_var,
             values=list(self.ALERT_OPTIONS.keys()),
             state="readonly",
             width=20,
-        ).pack(anchor="w")
+        )
+        self.alert_combo.pack(anchor="w")
 
         # --- Button ---
         self.btn = ttk.Button(
-            outer, text="Create Reminder", command=self._on_create
+            outer, text="Create Reminder  (Enter)", command=self._on_create
         )
         self.btn.grid(row=3, column=0, pady=(0, 6), sticky="ew")
 
         # --- Status bar ---
-        self.status_var = tk.StringVar(value="Ready — press Enter or click to create")
-        status_label = ttk.Label(outer, textvariable=self.status_var, foreground="gray")
-        status_label.grid(row=4, column=0, sticky="w")
+        self.status_var = tk.StringVar(value="Ready")
+        ttk.Label(outer, textvariable=self.status_var, foreground="gray").grid(
+            row=4, column=0, sticky="w"
+        )
+
+    def _add_minutes(self, minutes):
+        self.offset_minutes += minutes
+        self._update_offset_display()
+
+    def _reset_offset(self):
+        self.offset_minutes = 0
+        self._update_offset_display()
+        self.status_var.set("Timer reset")
+
+    def _update_offset_display(self):
+        if self.offset_minutes >= 60:
+            hours = self.offset_minutes // 60
+            mins = self.offset_minutes % 60
+            if mins:
+                text = f"{hours}h {mins}min from now"
+            else:
+                text = f"{hours}h from now"
+        else:
+            text = f"{self.offset_minutes} min from now"
+        target = datetime.now() + timedelta(minutes=self.offset_minutes)
+        self.offset_var.set(f"{text}  ({target.strftime('%H:%M')})")
+
+    def _paste_clipboard(self):
+        try:
+            text = self.root.clipboard_get().strip()
+            if text:
+                self.title_var.set(text)
+                self.title_entry.icursor(tk.END)
+                self.status_var.set("Pasted from clipboard")
+        except tk.TclError:
+            self.status_var.set("Nothing to paste")
 
     def _toggle_mode(self):
         for child in self.time_container.winfo_children():
             child.pack_forget()
-        if self.mode_var.get() == "relative":
-            self.relative_frame.pack(fill="x")
+        if self.mode_var.get() == "quick":
+            self.quick_frame.pack(fill="x")
         else:
             self.absolute_frame.pack(fill="x")
 
     def _resolve_start_time(self):
-        if self.mode_var.get() == "relative":
-            amount = float(self.amount_var.get())
-            unit = self.RELATIVE_UNITS[self.unit_var.get()]
-            return datetime.now() + timedelta(**{unit: amount})
+        if self.mode_var.get() == "quick":
+            if self.offset_minutes <= 0:
+                raise ValueError("Add some minutes first.")
+            return datetime.now() + timedelta(minutes=self.offset_minutes)
         else:
             date_str = self.date_var.get().strip()
             time_str = self.time_var.get().strip()
@@ -188,9 +257,9 @@ class ReminderApp:
 
         try:
             start_dt = self._resolve_start_time()
-        except ValueError:
-            if self.mode_var.get() == "relative":
-                messagebox.showwarning("Invalid input", "Enter a valid number.")
+        except ValueError as e:
+            if self.mode_var.get() == "quick":
+                messagebox.showwarning("No time set", "Click a button to add minutes first.")
             else:
                 messagebox.showwarning(
                     "Invalid date/time",
@@ -208,6 +277,8 @@ class ReminderApp:
                 f"Created for {start_dt.strftime('%Y-%m-%d %H:%M')}"
             )
             self.title_var.set("")
+            self.offset_minutes = 0
+            self._update_offset_display()
             self.title_entry.focus_set()
         except Exception as e:
             self.status_var.set("Error")
