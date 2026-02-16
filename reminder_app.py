@@ -3,8 +3,30 @@ import sys
 import tkinter as tk
 from tkinter import ttk, messagebox
 from datetime import datetime, timedelta
+import tkinter.font as tkfont
 
 import win32com.client
+
+
+# --- GuideDashboard color palette ---
+COLORS = {
+    "primary_500": "#5458F2",
+    "primary_600": "#3d41d9",
+    "primary_700": "#2e32a8",
+    "primary_50": "#ededfe",
+    "primary_100": "#d4d5fc",
+    "accent_500": "#E6B300",
+    "accent_400": "#FFCC22",
+    "accent_100": "#FFF5D1",
+    "bg": "#F9FAFB",
+    "card": "#FFFFFF",
+    "border": "#E5E7EB",
+    "text": "#111827",
+    "text_secondary": "#6B7280",
+    "text_muted": "#9CA3AF",
+    "success": "#22C55E",
+    "error": "#EF4444",
+}
 
 
 # --- Outlook COM ---
@@ -39,31 +61,111 @@ class ReminderApp:
     }
 
     QUICK_MINUTES = [
-        (1, "1", "+1 min"),
+        (15, "1", "+15 min"),
         (5, "2", "+5 min"),
-        (15, "3", "+15 min"),
-        (30, "4", "+30 min"),
-        (60, "5", "+1 hour"),
+        (1, "3", "+1 min"),
     ]
 
     def __init__(self, root):
         self.root = root
         self.root.title("Teams Reminder Creator")
         self.root.resizable(False, False)
-
-        style = ttk.Style()
-        style.theme_use("vista" if "vista" in style.theme_names() else "clam")
+        self.root.configure(bg=COLORS["bg"])
 
         base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(sys.argv[0])))
         icon_path = os.path.join(base_path, "icon.ico")
         if os.path.exists(icon_path):
             self.root.iconbitmap(icon_path)
 
+        self._setup_fonts()
+        self._setup_styles()
+
         self.offset_minutes = 0
         self._build_ui()
         self._setup_keyboard()
         self._center_window()
         self.title_entry.focus_set()
+
+    def _setup_fonts(self):
+        self.font_normal = tkfont.Font(family="Segoe UI", size=10)
+        self.font_bold = tkfont.Font(family="Segoe UI", size=10, weight="bold")
+        self.font_small = tkfont.Font(family="Segoe UI", size=9)
+        self.font_heading = tkfont.Font(family="Segoe UI", size=11, weight="bold")
+        self.font_offset = tkfont.Font(family="Segoe UI", size=12, weight="bold")
+
+    def _setup_styles(self):
+        style = ttk.Style()
+        style.theme_use("clam")
+
+        # General
+        style.configure(".", font=self.font_normal, background=COLORS["bg"])
+
+        # Card frames (LabelFrame)
+        style.configure("Card.TLabelframe", background=COLORS["card"],
+                        bordercolor=COLORS["border"], relief="solid", borderwidth=1)
+        style.configure("Card.TLabelframe.Label", background=COLORS["card"],
+                        foreground=COLORS["text_secondary"], font=self.font_small)
+
+        # Inner frames
+        style.configure("Card.TFrame", background=COLORS["card"])
+
+        # Labels
+        style.configure("TLabel", background=COLORS["card"], foreground=COLORS["text"],
+                        font=self.font_normal)
+        style.configure("Heading.TLabel", font=self.font_heading, foreground=COLORS["primary_500"])
+        style.configure("Offset.TLabel", font=self.font_offset, foreground=COLORS["primary_700"])
+        style.configure("Status.TLabel", foreground=COLORS["text_muted"], font=self.font_small,
+                        background=COLORS["bg"])
+        style.configure("Muted.TLabel", foreground=COLORS["text_secondary"])
+
+        # Entry
+        style.configure("TEntry", fieldbackground=COLORS["card"], bordercolor=COLORS["border"],
+                        foreground=COLORS["text"], insertcolor=COLORS["text"])
+        style.map("TEntry", bordercolor=[("focus", COLORS["primary_500"])])
+
+        # Primary button (Create Reminder)
+        style.configure("Primary.TButton", font=self.font_bold, foreground="white",
+                        background=COLORS["primary_500"], bordercolor=COLORS["primary_500"],
+                        padding=(12, 8))
+        style.map("Primary.TButton",
+                  background=[("active", COLORS["primary_600"]), ("pressed", COLORS["primary_700"])],
+                  bordercolor=[("active", COLORS["primary_600"])])
+
+        # Secondary button (quick-add minutes)
+        style.configure("Quick.TButton", font=self.font_small, foreground=COLORS["primary_500"],
+                        background=COLORS["card"], bordercolor=COLORS["border"],
+                        padding=(8, 5))
+        style.map("Quick.TButton",
+                  background=[("active", COLORS["primary_50"])],
+                  foreground=[("active", COLORS["primary_600"])],
+                  bordercolor=[("active", COLORS["primary_500"])])
+
+        # Ghost button (Paste, Reset)
+        style.configure("Ghost.TButton", font=self.font_small, foreground=COLORS["text_secondary"],
+                        background=COLORS["card"], bordercolor=COLORS["border"],
+                        padding=(6, 4))
+        style.map("Ghost.TButton",
+                  background=[("active", COLORS["bg"])],
+                  foreground=[("active", COLORS["text"])])
+
+        # Accent button (Reset)
+        style.configure("Accent.TButton", font=self.font_small, foreground=COLORS["accent_500"],
+                        background=COLORS["accent_100"], bordercolor=COLORS["accent_500"],
+                        padding=(6, 4))
+        style.map("Accent.TButton",
+                  background=[("active", COLORS["accent_400"])],
+                  foreground=[("active", "#000000")])
+
+        # Radiobutton
+        style.configure("TRadiobutton", background=COLORS["card"], foreground=COLORS["text"],
+                        font=self.font_normal, indicatorcolor=COLORS["border"])
+        style.map("TRadiobutton",
+                  indicatorcolor=[("selected", COLORS["primary_500"])])
+
+        # Combobox
+        style.configure("TCombobox", fieldbackground=COLORS["card"], foreground=COLORS["text"],
+                        bordercolor=COLORS["border"], arrowcolor=COLORS["text_secondary"])
+        style.map("TCombobox", bordercolor=[("focus", COLORS["primary_500"])])
 
     def _center_window(self):
         self.root.update_idletasks()
@@ -94,31 +196,31 @@ class ReminderApp:
         return "break"
 
     def _build_ui(self):
-        outer = ttk.Frame(self.root, padding=12)
+        outer = tk.Frame(self.root, bg=COLORS["bg"], padx=16, pady=12)
         outer.grid(sticky="nsew")
 
         # --- Title section ---
-        title_frame = ttk.LabelFrame(outer, text="Reminder", padding=10)
-        title_frame.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        title_frame = ttk.LabelFrame(outer, text="  Reminder  ", style="Card.TLabelframe",
+                                     padding=12)
+        title_frame.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         title_frame.columnconfigure(1, weight=1)
 
-        ttk.Label(title_frame, text="Title:").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ttk.Button(
+            title_frame, text="Paste", style="Ghost.TButton", command=self._paste_clipboard
+        ).grid(row=0, column=0, padx=(0, 8))
         self.title_var = tk.StringVar()
-        self.title_entry = ttk.Entry(title_frame, textvariable=self.title_var, width=28)
+        self.title_entry = ttk.Entry(title_frame, textvariable=self.title_var, width=32)
         self.title_entry.grid(row=0, column=1, sticky="ew")
 
-        ttk.Button(
-            title_frame, text="Paste", width=6, command=self._paste_clipboard
-        ).grid(row=0, column=2, padx=(6, 0))
-
         # --- When section ---
-        when_frame = ttk.LabelFrame(outer, text="When", padding=10)
-        when_frame.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        when_frame = ttk.LabelFrame(outer, text="  When  ", style="Card.TLabelframe",
+                                    padding=12)
+        when_frame.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         when_frame.columnconfigure(0, weight=1)
 
         # Mode radio buttons
-        mode_row = ttk.Frame(when_frame)
-        mode_row.grid(row=0, column=0, sticky="w", pady=(0, 8))
+        mode_row = ttk.Frame(when_frame, style="Card.TFrame")
+        mode_row.grid(row=0, column=0, sticky="w", pady=(0, 10))
         self.mode_var = tk.StringVar(value="quick")
         ttk.Radiobutton(
             mode_row, text="Quick  (Alt+R)", variable=self.mode_var,
@@ -130,39 +232,40 @@ class ReminderApp:
         ).pack(side="left", padx=(16, 0))
 
         # Container for both modes
-        self.time_container = ttk.Frame(when_frame)
+        self.time_container = ttk.Frame(when_frame, style="Card.TFrame")
         self.time_container.grid(row=1, column=0, sticky="ew")
 
-        # Quick mode: offset display + add-minute buttons
-        self.quick_frame = ttk.Frame(self.time_container)
+        # Quick mode
+        self.quick_frame = ttk.Frame(self.time_container, style="Card.TFrame")
 
         self.offset_var = tk.StringVar(value="0 min from now")
-        ttk.Label(self.quick_frame, textvariable=self.offset_var, font=("", 10, "bold")).pack(
-            anchor="w", pady=(0, 6)
-        )
+        ttk.Label(self.quick_frame, textvariable=self.offset_var,
+                  style="Offset.TLabel").pack(anchor="w", pady=(0, 8))
 
-        btn_row = ttk.Frame(self.quick_frame)
+        btn_row = ttk.Frame(self.quick_frame, style="Card.TFrame")
         btn_row.pack(fill="x")
         for minutes, key, label in self.QUICK_MINUTES:
             ttk.Button(
-                btn_row, text=f"{label}  (Alt+{key})",
+                btn_row, text=f"{label}  (Alt+{key})", style="Quick.TButton",
                 command=lambda m=minutes: self._add_minutes(m),
-            ).pack(side="left", padx=(0, 4))
+            ).pack(side="left", padx=(0, 6))
 
-        reset_row = ttk.Frame(self.quick_frame)
-        reset_row.pack(fill="x", pady=(6, 0))
+        reset_row = ttk.Frame(self.quick_frame, style="Card.TFrame")
+        reset_row.pack(fill="x", pady=(8, 0))
         ttk.Button(
-            reset_row, text="Reset  (Alt+C)", command=self._reset_offset,
+            reset_row, text="Reset  (Alt+C)", style="Accent.TButton",
+            command=self._reset_offset,
         ).pack(side="left")
 
         # Absolute mode
-        self.absolute_frame = ttk.Frame(self.time_container)
+        self.absolute_frame = ttk.Frame(self.time_container, style="Card.TFrame")
         self.date_var = tk.StringVar(value=datetime.now().strftime("%Y-%m-%d"))
         self.date_entry = ttk.Entry(
             self.absolute_frame, textvariable=self.date_var, width=12
         )
         self.date_entry.pack(side="left", padx=(0, 4))
-        ttk.Label(self.absolute_frame, text="at").pack(side="left", padx=(4, 4))
+        ttk.Label(self.absolute_frame, text="at", style="Muted.TLabel").pack(
+            side="left", padx=(4, 4))
         self.time_var = tk.StringVar(value=datetime.now().strftime("%H:%M"))
         self.time_entry = ttk.Entry(
             self.absolute_frame, textvariable=self.time_var, width=6
@@ -172,8 +275,9 @@ class ReminderApp:
         self._toggle_mode()
 
         # --- Alert section ---
-        alert_frame = ttk.LabelFrame(outer, text="Alert before", padding=10)
-        alert_frame.grid(row=2, column=0, sticky="ew", pady=(0, 12))
+        alert_frame = ttk.LabelFrame(outer, text="  Alert before  ", style="Card.TLabelframe",
+                                     padding=12)
+        alert_frame.grid(row=2, column=0, sticky="ew", pady=(0, 14))
 
         self.alert_var = tk.StringVar(value="15 minutes")
         self.alert_combo = ttk.Combobox(
@@ -185,15 +289,16 @@ class ReminderApp:
         )
         self.alert_combo.pack(anchor="w")
 
-        # --- Button ---
+        # --- Create button ---
         self.btn = ttk.Button(
-            outer, text="Create Reminder  (Enter)", command=self._on_create
+            outer, text="Create Reminder  (Enter)", style="Primary.TButton",
+            command=self._on_create,
         )
-        self.btn.grid(row=3, column=0, pady=(0, 6), sticky="ew")
+        self.btn.grid(row=3, column=0, pady=(0, 8), sticky="ew")
 
         # --- Status bar ---
         self.status_var = tk.StringVar(value="Ready")
-        ttk.Label(outer, textvariable=self.status_var, foreground="gray").grid(
+        ttk.Label(outer, textvariable=self.status_var, style="Status.TLabel").grid(
             row=4, column=0, sticky="w"
         )
 
