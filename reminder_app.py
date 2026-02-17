@@ -1,11 +1,95 @@
+import json
 import os
 import sys
+import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 from datetime import datetime, timedelta
 import tkinter.font as tkfont
 
+import keyboard
+import pystray
+from PIL import Image
 import win32com.client
+
+
+# --- Settings ---
+
+DEFAULT_SETTINGS = {
+    "default_alert": "5 minutes",
+    "default_mode": "quick",
+    "quick_buttons": [15, 5, 1],
+    "minimize_to_tray": True,
+    "shortcuts": {
+        "create": "Return",
+        "paste": "Control-v",
+        "quick_mode": "Alt-r",
+        "absolute_mode": "Alt-s",
+        "reset": "Alt-c",
+        "quick_1": "Alt-1",
+        "quick_2": "Alt-2",
+        "quick_3": "Alt-3",
+    },
+    "global_hotkey": "ctrl+shift+r",
+}
+
+SHORTCUT_LABELS = {
+    "create": "Create Reminder",
+    "paste": "Paste from clipboard",
+    "quick_mode": "Switch to Quick mode",
+    "absolute_mode": "Switch to At time mode",
+    "reset": "Reset timer",
+    "quick_1": "Quick button 1",
+    "quick_2": "Quick button 2",
+    "quick_3": "Quick button 3",
+}
+
+
+def _settings_path():
+    """Return path to settings.json, works in dev and PyInstaller mode."""
+    if getattr(sys, 'frozen', False):
+        base = os.path.dirname(sys.executable)
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, "settings.json")
+
+
+def load_settings():
+    path = _settings_path()
+    settings = json.loads(json.dumps(DEFAULT_SETTINGS))  # deep copy
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                user = json.load(f)
+            for key in DEFAULT_SETTINGS:
+                if key in user:
+                    if isinstance(DEFAULT_SETTINGS[key], dict):
+                        settings[key] = {**DEFAULT_SETTINGS[key], **user[key]}
+                    else:
+                        settings[key] = user[key]
+        except (json.JSONDecodeError, OSError):
+            pass
+    return settings
+
+
+def save_settings(settings):
+    path = _settings_path()
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=2)
+
+
+def _get_icon_image():
+    """Load the app icon as a PIL Image for the tray, or generate a fallback."""
+    if getattr(sys, 'frozen', False):
+        base = os.path.dirname(sys.executable)
+    else:
+        base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(sys.argv[0])))
+    icon_path = os.path.join(base, "icon.ico")
+    if os.path.exists(icon_path):
+        return Image.open(icon_path)
+    # Fallback: small colored square
+    img = Image.new("RGB", (64, 64), "#5458F2")
+    return img
 
 
 # --- GuideDashboard color palette ---
@@ -48,6 +132,176 @@ def create_reminder(title, start_dt, alert_minutes):
     appt.Save()
 
 
+# --- Options Dialog ---
+
+class OptionsDialog(tk.Toplevel):
+    def __init__(self, parent, app):
+        super().__init__(parent)
+        self.app = app
+        self.title("Options")
+        self.resizable(False, False)
+        self.configure(bg=COLORS["bg"])
+        self.transient(parent)
+        self.grab_set()
+
+        self._capturing_action = None
+        self._capturing_label = None
+
+        settings = app.settings
+        self.edited_shortcuts = dict(settings["shortcuts"])
+
+        pad = dict(padx=16, pady=(12, 0))
+
+        # --- Defaults section ---
+        def_frame = ttk.LabelFrame(self, text="  Defaults  ", style="Card.TLabelframe",
+                                   padding=12)
+        def_frame.grid(row=0, column=0, sticky="ew", **pad)
+        def_frame.columnconfigure(1, weight=1)
+
+        ttk.Label(def_frame, text="Default alert:").grid(row=0, column=0, sticky="w", pady=4)
+        self.alert_var = tk.StringVar(value=settings["default_alert"])
+        alert_combo = ttk.Combobox(def_frame, textvariable=self.alert_var,
+                                   values=list(ReminderApp.ALERT_OPTIONS.keys()),
+                                   state="readonly", width=18)
+        alert_combo.grid(row=0, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        ttk.Label(def_frame, text="Default mode:").grid(row=1, column=0, sticky="w", pady=4)
+        mode_row = ttk.Frame(def_frame, style="Card.TFrame")
+        mode_row.grid(row=1, column=1, sticky="w", padx=(8, 0), pady=4)
+        self.mode_var = tk.StringVar(value=settings["default_mode"])
+        ttk.Radiobutton(mode_row, text="Quick", variable=self.mode_var,
+                        value="quick").pack(side="left")
+        ttk.Radiobutton(mode_row, text="At time", variable=self.mode_var,
+                        value="absolute").pack(side="left", padx=(12, 0))
+
+        ttk.Label(def_frame, text="Quick buttons (min):").grid(row=2, column=0, sticky="w", pady=4)
+        qb_row = ttk.Frame(def_frame, style="Card.TFrame")
+        qb_row.grid(row=2, column=1, sticky="w", padx=(8, 0), pady=4)
+        self.qb_vars = []
+        for i, val in enumerate(settings["quick_buttons"]):
+            var = tk.StringVar(value=str(val))
+            self.qb_vars.append(var)
+            ttk.Entry(qb_row, textvariable=var, width=5).pack(side="left", padx=(0, 6))
+
+        # --- System Tray section ---
+        tray_frame = ttk.LabelFrame(self, text="  System Tray  ", style="Card.TLabelframe",
+                                    padding=12)
+        tray_frame.grid(row=1, column=0, sticky="ew", **pad)
+        tray_frame.columnconfigure(1, weight=1)
+
+        self.tray_var = tk.BooleanVar(value=settings.get("minimize_to_tray", True))
+        ttk.Checkbutton(tray_frame, text="Minimize to system tray on close",
+                        variable=self.tray_var).grid(row=0, column=0, columnspan=2,
+                                                      sticky="w", pady=4)
+
+        ttk.Label(tray_frame, text="Global hotkey:").grid(row=1, column=0, sticky="w", pady=4)
+        self.hotkey_var = tk.StringVar(value=settings.get("global_hotkey", "ctrl+shift+r"))
+        ttk.Entry(tray_frame, textvariable=self.hotkey_var, width=20).grid(
+            row=1, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        # --- Shortcuts section ---
+        sc_frame = ttk.LabelFrame(self, text="  Keyboard Shortcuts  ",
+                                  style="Card.TLabelframe", padding=12)
+        sc_frame.grid(row=2, column=0, sticky="ew", **pad)
+        sc_frame.columnconfigure(1, weight=1)
+
+        self.shortcut_labels = {}
+        for i, (action, label) in enumerate(SHORTCUT_LABELS.items()):
+            ttk.Label(sc_frame, text=label).grid(row=i, column=0, sticky="w", pady=3)
+            binding_text = self.edited_shortcuts.get(action, "")
+            lbl = ttk.Label(sc_frame, text=binding_text, style="Muted.TLabel",
+                            width=20, anchor="w")
+            lbl.grid(row=i, column=1, sticky="w", padx=(12, 0), pady=3)
+            self.shortcut_labels[action] = lbl
+            btn = ttk.Button(sc_frame, text="Set", style="Ghost.TButton",
+                             command=lambda a=action: self._start_capture(a))
+            btn.grid(row=i, column=2, padx=(6, 0), pady=3)
+
+        self.capture_status = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.capture_status, style="Status.TLabel").grid(
+            row=3, column=0, sticky="w", padx=16, pady=(6, 0))
+
+        # --- Buttons ---
+        btn_row = ttk.Frame(self, style="Card.TFrame")
+        btn_row.grid(row=4, column=0, sticky="e", padx=16, pady=12)
+        btn_row.configure(style="Card.TFrame")
+        ttk.Button(btn_row, text="Cancel", style="Ghost.TButton",
+                   command=self.destroy).pack(side="right", padx=(8, 0))
+        ttk.Button(btn_row, text="Save", style="Primary.TButton",
+                   command=self._on_save).pack(side="right")
+
+        self.bind("<KeyPress>", self._on_keypress)
+
+        # Center on parent
+        self.update_idletasks()
+        px = parent.winfo_x() + (parent.winfo_width() - self.winfo_width()) // 2
+        py = parent.winfo_y() + (parent.winfo_height() - self.winfo_height()) // 2
+        self.geometry(f"+{px}+{py}")
+
+    def _start_capture(self, action):
+        self._capturing_action = action
+        label_text = SHORTCUT_LABELS[action]
+        self.capture_status.set(f"Press a key combo for: {label_text}")
+        self.shortcut_labels[action].configure(text="...")
+        self.focus_set()
+
+    def _on_keypress(self, event):
+        if self._capturing_action is None:
+            return
+
+        # Build the Tk-style keysym string
+        parts = []
+        if event.state & 0x4:
+            parts.append("Control")
+        if event.state & 0x8:
+            parts.append("Alt")
+        if event.state & 0x1:
+            parts.append("Shift")
+
+        keysym = event.keysym
+        # Ignore bare modifier keys
+        if keysym in ("Control_L", "Control_R", "Alt_L", "Alt_R",
+                       "Shift_L", "Shift_R", "Meta_L", "Meta_R"):
+            return
+
+        parts.append(keysym)
+        combo = "-".join(parts)
+
+        action = self._capturing_action
+        self.edited_shortcuts[action] = combo
+        self.shortcut_labels[action].configure(text=combo)
+        self.capture_status.set(f"Set {SHORTCUT_LABELS[action]} to {combo}")
+        self._capturing_action = None
+
+    def _on_save(self):
+        # Validate quick button values
+        qb_values = []
+        for i, var in enumerate(self.qb_vars):
+            try:
+                val = int(var.get())
+                if val <= 0:
+                    raise ValueError
+                qb_values.append(val)
+            except ValueError:
+                messagebox.showwarning("Invalid value",
+                                       f"Quick button {i + 1} must be a positive integer.",
+                                       parent=self)
+                return
+
+        new_settings = {
+            "default_alert": self.alert_var.get(),
+            "default_mode": self.mode_var.get(),
+            "quick_buttons": qb_values,
+            "minimize_to_tray": self.tray_var.get(),
+            "shortcuts": self.edited_shortcuts,
+            "global_hotkey": self.hotkey_var.get().strip(),
+        }
+
+        save_settings(new_settings)
+        self.app.apply_settings(new_settings)
+        self.destroy()
+
+
 # --- UI ---
 
 class ReminderApp:
@@ -60,12 +314,6 @@ class ReminderApp:
         "1 hour": 60,
     }
 
-    QUICK_MINUTES = [
-        (15, "1", "+15 min"),
-        (5, "2", "+5 min"),
-        (1, "3", "+1 min"),
-    ]
-
     def __init__(self, root):
         self.root = root
         self.root.title("Teams Reminder Creator")
@@ -77,14 +325,98 @@ class ReminderApp:
         if os.path.exists(icon_path):
             self.root.iconbitmap(icon_path)
 
+        self.settings = load_settings()
+
         self._setup_fonts()
         self._setup_styles()
 
         self.offset_minutes = 0
+        self._tray_icon = None
+        self._build_menu()
         self._build_ui()
         self._setup_keyboard()
+        self._setup_global_hotkey()
         self._center_window()
         self.title_entry.focus_set()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _build_menu(self):
+        pass  # menu bar removed; Options button is in the status row
+
+    def _open_options(self):
+        OptionsDialog(self.root, self)
+
+    # --- System tray ---
+
+    def _on_close(self):
+        if self.settings.get("minimize_to_tray", True):
+            self._minimize_to_tray()
+        else:
+            self._quit_app()
+
+    def _minimize_to_tray(self):
+        self.root.withdraw()
+        if self._tray_icon is None:
+            image = _get_icon_image()
+            menu = pystray.Menu(
+                pystray.MenuItem("Show", self._tray_show, default=True),
+                pystray.MenuItem("Quit", self._tray_quit),
+            )
+            self._tray_icon = pystray.Icon("autoreminder", image,
+                                           "Teams Reminder Creator", menu)
+            threading.Thread(target=self._tray_icon.run, daemon=True).start()
+
+    def _tray_show(self, icon=None, item=None):
+        self.root.after(0, self._restore_window)
+
+    def _restore_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+        self.title_entry.focus_set()
+
+    def _tray_quit(self, icon=None, item=None):
+        self.root.after(0, self._quit_app)
+
+    def _quit_app(self):
+        if self._tray_icon is not None:
+            self._tray_icon.stop()
+            self._tray_icon = None
+        self._remove_global_hotkey()
+        self.root.destroy()
+
+    # --- Global hotkey ---
+
+    def _setup_global_hotkey(self):
+        hotkey = self.settings.get("global_hotkey", "").strip()
+        self._current_global_hotkey = hotkey
+        if hotkey:
+            try:
+                keyboard.add_hotkey(hotkey, self._on_global_hotkey)
+            except Exception:
+                pass
+
+    def _remove_global_hotkey(self):
+        hotkey = getattr(self, "_current_global_hotkey", "")
+        if hotkey:
+            try:
+                keyboard.remove_hotkey(hotkey)
+            except Exception:
+                pass
+            self._current_global_hotkey = ""
+
+    def _on_global_hotkey(self):
+        self.root.after(0, self._restore_window)
+
+    def _get_quick_minutes(self):
+        """Build QUICK_MINUTES list from settings."""
+        buttons = self.settings["quick_buttons"]
+        result = []
+        for i, minutes in enumerate(buttons[:3]):
+            key = str(i + 1)
+            label = f"+{minutes}m"
+            result.append((minutes, key, label))
+        return result
 
     def _setup_fonts(self):
         self.font_normal = tkfont.Font(family="Segoe UI", size=10)
@@ -134,7 +466,7 @@ class ReminderApp:
         # Secondary button (quick-add minutes)
         style.configure("Quick.TButton", font=self.font_small, foreground=COLORS["primary_500"],
                         background=COLORS["card"], bordercolor=COLORS["border"],
-                        padding=(8, 5))
+                        padding=(4, 3))
         style.map("Quick.TButton",
                   background=[("active", COLORS["primary_50"])],
                   foreground=[("active", COLORS["primary_600"])],
@@ -162,6 +494,12 @@ class ReminderApp:
         style.map("TRadiobutton",
                   indicatorcolor=[("selected", COLORS["primary_500"])])
 
+        # Checkbutton
+        style.configure("TCheckbutton", background=COLORS["card"], foreground=COLORS["text"],
+                        font=self.font_normal, indicatorcolor=COLORS["border"])
+        style.map("TCheckbutton",
+                  indicatorcolor=[("selected", COLORS["primary_500"])])
+
         # Combobox
         style.configure("TCombobox", fieldbackground=COLORS["card"], foreground=COLORS["text"],
                         bordercolor=COLORS["border"], arrowcolor=COLORS["text_secondary"])
@@ -175,18 +513,45 @@ class ReminderApp:
         y = (self.root.winfo_screenheight() - h) // 2
         self.root.geometry(f"+{x}+{y}")
 
-    def _setup_keyboard(self):
-        self.root.bind("<Return>", lambda e: self._on_create())
-        self.root.bind("<Control-v>", lambda e: self._paste_clipboard())
-        self.root.bind("<Alt-r>", lambda e: self.mode_var.set("quick") or self._toggle_mode())
-        self.root.bind("<Alt-s>", lambda e: self.mode_var.set("absolute") or self._toggle_mode())
-        self.root.bind("<Alt-c>", lambda e: self._reset_offset())
+    def _bind_shortcut(self, action, callback):
+        """Bind a shortcut from settings to a callback."""
+        combo = self.settings["shortcuts"].get(action, "")
+        if combo:
+            self.root.bind(f"<{combo}>", lambda e: callback())
 
-        for minutes, key, _label in self.QUICK_MINUTES:
-            self.root.bind(f"<Alt-Key-{key}>", lambda e, m=minutes: self._add_minutes(m))
+    def _unbind_all_shortcuts(self):
+        """Remove all current shortcut bindings."""
+        for action in SHORTCUT_LABELS:
+            combo = self.settings["shortcuts"].get(action, "")
+            if combo:
+                try:
+                    self.root.unbind(f"<{combo}>")
+                except tk.TclError:
+                    pass
+
+    def _setup_keyboard(self):
+        self._bind_shortcut("create", self._on_create)
+        self._bind_shortcut("paste", self._paste_clipboard)
+        self._bind_shortcut("quick_mode",
+                            lambda: self.mode_var.set("quick") or self._toggle_mode())
+        self._bind_shortcut("absolute_mode",
+                            lambda: self.mode_var.set("absolute") or self._toggle_mode())
+        self._bind_shortcut("reset", self._reset_offset)
+
+        quick = self._get_quick_minutes()
+        for i, (minutes, _key, _label) in enumerate(quick):
+            action = f"quick_{i + 1}"
+            self._bind_shortcut(action, lambda m=minutes: self._add_minutes(m))
 
         self.title_entry.bind("<Tab>", self._tab_to_time_field)
         self.btn.bind("<Tab>", lambda e: self.title_entry.focus_set())
+
+    def _shortcut_hint(self, action):
+        """Return a display string for a shortcut, e.g. 'Alt+R'."""
+        combo = self.settings["shortcuts"].get(action, "")
+        if not combo:
+            return ""
+        return combo.replace("-", "+")
 
     def _tab_to_time_field(self, event):
         if self.mode_var.get() == "absolute":
@@ -198,6 +563,9 @@ class ReminderApp:
     def _build_ui(self):
         outer = tk.Frame(self.root, bg=COLORS["bg"], padx=16, pady=12)
         outer.grid(sticky="nsew")
+        self.outer_frame = outer
+
+        shortcuts = self.settings["shortcuts"]
 
         # --- Title section ---
         title_frame = ttk.LabelFrame(outer, text="  Reminder  ", style="Card.TLabelframe",
@@ -221,14 +589,17 @@ class ReminderApp:
         # Mode radio buttons
         mode_row = ttk.Frame(when_frame, style="Card.TFrame")
         mode_row.grid(row=0, column=0, sticky="w", pady=(0, 10))
-        self.mode_var = tk.StringVar(value="quick")
+        self.mode_var = tk.StringVar(value=self.settings["default_mode"])
+
+        qm_hint = self._shortcut_hint("quick_mode")
+        am_hint = self._shortcut_hint("absolute_mode")
         ttk.Radiobutton(
-            mode_row, text="Quick  (Alt+R)", variable=self.mode_var,
-            value="quick", command=self._toggle_mode,
+            mode_row, text=f"Quick  ({qm_hint})" if qm_hint else "Quick",
+            variable=self.mode_var, value="quick", command=self._toggle_mode,
         ).pack(side="left")
         ttk.Radiobutton(
-            mode_row, text="At time  (Alt+S)", variable=self.mode_var,
-            value="absolute", command=self._toggle_mode,
+            mode_row, text=f"At time  ({am_hint})" if am_hint else "At time",
+            variable=self.mode_var, value="absolute", command=self._toggle_mode,
         ).pack(side="left", padx=(16, 0))
 
         # Container for both modes
@@ -242,18 +613,17 @@ class ReminderApp:
         ttk.Label(self.quick_frame, textvariable=self.offset_var,
                   style="Offset.TLabel").pack(anchor="w", pady=(0, 8))
 
-        btn_row = ttk.Frame(self.quick_frame, style="Card.TFrame")
-        btn_row.pack(fill="x")
-        for minutes, key, label in self.QUICK_MINUTES:
-            ttk.Button(
-                btn_row, text=f"{label}  (Alt+{key})", style="Quick.TButton",
-                command=lambda m=minutes: self._add_minutes(m),
-            ).pack(side="left", padx=(0, 6))
+        self.quick_btn_row = ttk.Frame(self.quick_frame, style="Card.TFrame")
+        self.quick_btn_row.pack(fill="x")
+        self._build_quick_buttons()
 
+        reset_hint = self._shortcut_hint("reset")
         reset_row = ttk.Frame(self.quick_frame, style="Card.TFrame")
         reset_row.pack(fill="x", pady=(8, 0))
         ttk.Button(
-            reset_row, text="Reset  (Alt+C)", style="Accent.TButton",
+            reset_row,
+            text=f"Reset  ({reset_hint})" if reset_hint else "Reset",
+            style="Accent.TButton",
             command=self._reset_offset,
         ).pack(side="left")
 
@@ -279,7 +649,7 @@ class ReminderApp:
                                      padding=12)
         alert_frame.grid(row=2, column=0, sticky="ew", pady=(0, 14))
 
-        self.alert_var = tk.StringVar(value="15 minutes")
+        self.alert_var = tk.StringVar(value=self.settings["default_alert"])
         self.alert_combo = ttk.Combobox(
             alert_frame,
             textvariable=self.alert_var,
@@ -290,17 +660,49 @@ class ReminderApp:
         self.alert_combo.pack(anchor="w")
 
         # --- Create button ---
+        create_hint = self._shortcut_hint("create")
         self.btn = ttk.Button(
-            outer, text="Create Reminder  (Enter)", style="Primary.TButton",
+            outer,
+            text=f"Create Reminder  ({create_hint})" if create_hint else "Create Reminder",
+            style="Primary.TButton",
             command=self._on_create,
         )
         self.btn.grid(row=3, column=0, pady=(0, 8), sticky="ew")
 
-        # --- Status bar ---
+        # --- Status bar with Options button ---
+        status_row = tk.Frame(outer, bg=COLORS["bg"])
+        status_row.grid(row=4, column=0, sticky="ew")
+        status_row.columnconfigure(1, weight=1)
+
+        ttk.Button(status_row, text="Options", style="Ghost.TButton",
+                   command=self._open_options).grid(row=0, column=0, sticky="w")
         self.status_var = tk.StringVar(value="Ready")
-        ttk.Label(outer, textvariable=self.status_var, style="Status.TLabel").grid(
-            row=4, column=0, sticky="w"
+        ttk.Label(status_row, textvariable=self.status_var, style="Status.TLabel").grid(
+            row=0, column=1, sticky="e", padx=(8, 0)
         )
+
+    def _build_quick_buttons(self):
+        for child in self.quick_btn_row.winfo_children():
+            child.destroy()
+        quick = self._get_quick_minutes()
+        for i, (minutes, key, label) in enumerate(quick):
+            hint = self._shortcut_hint(f"quick_{i + 1}")
+            text = f"{label}  ({hint})" if hint else label
+            ttk.Button(
+                self.quick_btn_row, text=text, style="Quick.TButton",
+                command=lambda m=minutes: self._add_minutes(m),
+            ).pack(side="left", padx=(0, 6))
+
+    def apply_settings(self, new_settings):
+        """Apply new settings at runtime (called from OptionsDialog save)."""
+        self._unbind_all_shortcuts()
+        self._remove_global_hotkey()
+        self.settings = new_settings
+        self.alert_var.set(new_settings["default_alert"])
+        self._build_quick_buttons()
+        self._setup_keyboard()
+        self._setup_global_hotkey()
+        self.status_var.set("Settings saved")
 
     def _add_minutes(self, minutes):
         self.offset_minutes += minutes
